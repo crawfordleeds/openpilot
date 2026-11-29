@@ -1,61 +1,131 @@
 #!/usr/bin/env python3
-# Replay card + controlsd from this checkout on recorded Odyssey segments and sanity-check the outputs.
-# usage: replay_segments.py <segment dir or rlog.zst> [...]
+# Replay card + controlsd + plannerd from this checkout on recorded Odyssey segments and check the outputs.
+# Exit code 1 on a crash, invalid messages, wrong fingerprint/safety config, empty sendcan, or no controlsd/plannerd output.
+# usage: replay_segments.py [--fingerprint F] [--safety-model M] [--safety-param N] <segment dir or rlog.zst> [...]
+#        replay_segments.py --pick-newest-long DIR   (prints the newest segment under DIR that ran openpilot long, exit 1 if none)
 #   e.g. replay_segments.py ~/rlogs/00000008--83edc4fea4--10
+import argparse
 import os
 import sys
-import numpy as np
 from openpilot.tools.lib.logreader import LogReader
 from openpilot.selfdrive.test.process_replay.process_replay import replay_process_with_name, check_most_messages_valid
+from replay_checks import (DEFAULT_FINGERPRINT, DEFAULT_SAFETY_MODEL, DEFAULT_SAFETY_PARAM, MATCH_TOL_NS,
+                           ProcResult, compare_series, newest_first, segment_failures)
+
+PROCS = ("card", "controlsd", "plannerd")
 
 
 def rlog_path(arg):
   return os.path.join(arg, "rlog.zst") if os.path.isdir(arg) else arg
 
 
-def main(args):
-  if not args:
-    sys.exit("usage: replay_segments.py <segment dir or rlog.zst> [...]")
-  for seg in args:
-    lr = list(LogReader(rlog_path(seg)))
-    rec_cs = [m.carState for m in lr if m.which() == "carState"]
-    rec_cc = [m.carControl for m in lr if m.which() == "carControl"]
-    print(f"===== {seg}: {len(lr)} msgs, recorded carState {len(rec_cs)} =====")
-    for proc in ("card", "controlsd"):
-      try:
-        out = replay_process_with_name(proc, lr, disable_progress=True)
-      except Exception as e:
-        print(f"  {proc}: CRASH {type(e).__name__}: {str(e)[:300]}")
-        continue
-      kinds = {}
-      for m in out:
-        kinds[m.which()] = kinds.get(m.which(), 0) + 1
-      # the card message count varies run to run in the replay harness; compare values, not counts
-      print(f"  {proc}: {len(out)} msgs {kinds} valid={check_most_messages_valid(out)}")
-      if proc == "card":
-        cp = next((m.carParams for m in out if m.which() == "carParams"), None)
-        if cp is not None:
-          safety = [(s.safetyModel, s.safetyParam) for s in cp.safetyConfigs]
-          print(f"    CP {cp.carFingerprint} long={cp.openpilotLongitudinalControl} delay={cp.longitudinalActuatorDelay:.2f} safety={safety}")
-        cs = [m.carState for m in out if m.which() == "carState"]
-        if len(cs) == len(rec_cs):  # only aligned when the harness kept every frame
-          dv = np.abs(np.array([c.vEgo for c in cs]) - np.array([c.vEgo for c in rec_cs]))
-          print(f"    vEgo vs recorded: max diff {dv.max():.3f} m/s")
-        print(f"    vEgo range {min(c.vEgo for c in cs):.1f}..{max(c.vEgo for c in cs):.1f} m/s " +
-              f"(recorded {min(c.vEgo for c in rec_cs):.1f}..{max(c.vEgo for c in rec_cs):.1f})")
-        sendcan = [m for m in out if m.which() == "sendcan"]
-        print(f"    sendcan frames with msgs: {sum(1 for m in sendcan if len(m.sendcan))}/{len(sendcan)}")
-      else:
-        cc = [m.carControl for m in out if m.which() == "carControl"]
-        if cc:
-          acc = np.array([c.actuators.accel for c in cc])
-          rec_acc = np.array([c.actuators.accel for c in rec_cc[:len(cc)]])
-          tq = np.array([c.actuators.torque for c in cc])
-          n = min(len(acc), len(rec_acc))
-          print(f"    enabled {sum(c.enabled for c in cc)}/{len(cc)}; accel range {acc.min():.2f}..{acc.max():.2f} " +
-                f"(recorded {rec_acc.min():.2f}..{rec_acc.max():.2f}); mean |accel - recorded| {np.abs(acc[:n] - rec_acc[:n]).mean():.3f}; " +
-                f"torque range {tq.min():.2f}..{tq.max():.2f}")
+def has_openpilot_long(seg):
+  try:
+    for m in LogReader(rlog_path(seg)):
+      if m.which() == "carParams":
+        return bool(m.carParams.openpilotLongitudinalControl)
+  except Exception:
+    return False
+  return False
+
+
+def pick_newest_long(d):
+  if not os.path.isdir(d):
+    return 1
+  segs = [os.path.join(d, n) for n in newest_first(os.listdir(d))]
+  segs = [s for s in segs if os.path.isfile(os.path.join(s, "rlog.zst"))][:50]
+  for s in segs:
+    if has_openpilot_long(s):
+      print(s)
+      return 0
+  return 1
+
+
+def fmt(r):
+  if r["matched"] == 0:
+    return f"matched 0/{r['total']}"
+  return f"matched {r['matched']}/{r['total']} max_abs {r['max_abs']:.3f} mean_abs {r['mean_abs']:.3f}"
+
+
+def series(msgs, which, getter):
+  return [(int(m.logMonoTime), float(getter(getattr(m, which)))) for m in msgs if m.which() == which]
+
+
+def replay_segment(seg, args):
+  lr = list(LogReader(rlog_path(seg)))
+  print(f"===== {seg}: {len(lr)} msgs =====")
+  results = []
+  fingerprint, safety, sendcan_with_msgs = None, [], 0
+  for proc in PROCS:
+    try:
+      out = replay_process_with_name(proc, lr, disable_progress=True)
+    except Exception as e:
+      res = ProcResult(proc, crash=f"{type(e).__name__}: {str(e)[:300]}")
+      print(f"  {proc}: CRASH {res.crash}")
+      results.append(res)
+      continue
+    counts = {}
+    for m in out:
+      counts[m.which()] = counts.get(m.which(), 0) + 1
+    res = ProcResult(proc, valid=bool(check_most_messages_valid(out)), counts=counts)
+    results.append(res)
+    # the message count varies run to run in the replay harness; values are compared by logMonoTime
+    print(f"  {proc}: {len(out)} msgs {counts} valid={res.valid}")
+    tol = MATCH_TOL_NS[proc]
+    if proc == "card":
+      cp = next((m.carParams for m in out if m.which() == "carParams"), None)
+      if cp is not None:
+        fingerprint = cp.carFingerprint
+        safety = [(str(s.safetyModel), int(s.safetyParam)) for s in cp.safetyConfigs]
+        print(f"    CP {cp.carFingerprint} long={cp.openpilotLongitudinalControl} delay={cp.longitudinalActuatorDelay:.2f} safety={safety}")
+      sendcan = [m for m in out if m.which() == "sendcan"]
+      sendcan_with_msgs = sum(1 for m in sendcan if len(m.sendcan) > 0)
+      print(f"    sendcan frames with msgs: {sendcan_with_msgs}/{len(sendcan)}")
+      rep = series(out, "carState", lambda c: c.vEgo)
+      rec = series(lr, "carState", lambda c: c.vEgo)
+      if rep and rec:
+        print(f"    vEgo range {min(v for _, v in rep):.1f}..{max(v for _, v in rep):.1f} m/s " +
+              f"(recorded {min(v for _, v in rec):.1f}..{max(v for _, v in rec):.1f})")
+      print(f"    vEgo vs recorded: {fmt(compare_series(rep, rec, tol))}")
+    elif proc == "controlsd":
+      cc = [m.carControl for m in out if m.which() == "carControl"]
+      if cc:
+        acc = [c.actuators.accel for c in cc]
+        tq = [c.actuators.torque for c in cc]
+        print(f"    enabled {sum(1 for c in cc if c.enabled)}/{len(cc)}; accel range {min(acc):.2f}..{max(acc):.2f}; torque range {min(tq):.2f}..{max(tq):.2f}")
+      rep = series(out, "carControl", lambda c: c.actuators.accel)
+      rec = series(lr, "carControl", lambda c: c.actuators.accel)
+      print(f"    accel vs recorded: {fmt(compare_series(rep, rec, tol))}")
+    else:
+      rep = series(out, "longitudinalPlan", lambda p: p.aTarget)
+      rec = series(lr, "longitudinalPlan", lambda p: p.aTarget)
+      print(f"    aTarget vs recorded: {fmt(compare_series(rep, rec, tol))}")
+  return segment_failures(results, fingerprint, safety, sendcan_with_msgs, args.fingerprint, (args.safety_model, args.safety_param))
+
+
+def main(argv):
+  parser = argparse.ArgumentParser(description=__doc__)
+  parser.add_argument("segments", nargs="*")
+  parser.add_argument("--fingerprint", default=DEFAULT_FINGERPRINT)
+  parser.add_argument("--safety-model", default=DEFAULT_SAFETY_MODEL)
+  parser.add_argument("--safety-param", type=int, default=DEFAULT_SAFETY_PARAM)
+  parser.add_argument("--pick-newest-long", metavar="DIR")
+  args = parser.parse_args(argv)
+
+  if args.pick_newest_long:
+    return pick_newest_long(args.pick_newest_long)
+  if not args.segments:
+    parser.error("give at least one segment dir or rlog.zst (or --pick-newest-long DIR)")
+
+  total = 0
+  for seg in args.segments:
+    fails = replay_segment(seg, args)
+    for f in fails:
+      print(f"  FAIL {f}")
+    total += len(fails)
+  print("REPLAY: OK" if total == 0 else f"REPLAY: FAILED ({total} problems)")
+  return 1 if total else 0
 
 
 if __name__ == "__main__":
-  main(sys.argv[1:])
+  sys.exit(main(sys.argv[1:]))

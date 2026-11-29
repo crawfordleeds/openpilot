@@ -71,9 +71,9 @@ step honda_car_parallel env PYTHONPATH="$ROOT/opendbc_repo:$ROOT" python -m pyte
   opendbc_repo/opendbc/car/honda/tests
 step honda_safety env PYTHONPATH="$ROOT/opendbc_repo:$ROOT" python -m pytest -q -p no:cacheprovider opendbc_repo/opendbc/safety/tests/test_honda.py
 
-# 5. card + controlsd from this build on a recorded Odyssey drive (newest pulled segment with openpilot long)
-SEG=$(ls -d "$RLOGS"/*--*--* 2>/dev/null | sort -V | tail -40 | head -1)
-if [ -n "$SEG" ]; then step replay python tools/ody/replay_segments.py "$SEG"; else warn "no rlogs at $RLOGS, skipped own-drive replay"; fi
+# 5. card + controlsd + plannerd from this build on a recorded Odyssey drive (newest pulled segment with openpilot long)
+SEG=$(python tools/ody/replay_segments.py --pick-newest-long "$RLOGS" 2>/dev/null | tail -1)
+if [ -n "$SEG" ]; then step replay python tools/ody/replay_segments.py "$SEG"; else warn "no segment with openpilot long under $RLOGS, skipped own-drive replay"; fi
 
 # 6. submodule pins: does our tinygrad contain the pin comma's current master expects? (informational)
 python "$CHECKS/pin_check.py" > "$LOG/pins.log" 2>&1; sed 's/^/        /' "$LOG/pins.log"

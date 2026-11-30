@@ -3,7 +3,7 @@
 # usage: tools/ody/prepush.sh [--full] [--target ody-next|ody-test] [--rlogs DIR]
 #   default (~4 min): build, models on PC, code scans, unit/UI tests, Honda car + safety tests,
 #                     replay of a recorded Odyssey segment, submodule pins, release bump
-#   --full          : also opendbc's whole suite (tools/ody/opendbc_test.sh) and the A/B replay
+#   --full          : also opendbc's whole suite on the pinned opendbc commit (tools/ody/opendbc_test.sh) and the A/B replay
 # Exits non-zero if any required check fails. Warnings never fail the run.
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)"
@@ -70,6 +70,8 @@ step honda_car env PYTHONPATH="$ROOT/opendbc_repo:$ROOT" python -m pytest -q -p 
 step honda_car_parallel env PYTHONPATH="$ROOT/opendbc_repo:$ROOT" python -m pytest -q -p no:cacheprovider -n "$(nproc)" \
   opendbc_repo/opendbc/car/honda/tests
 step honda_safety env PYTHONPATH="$ROOT/opendbc_repo:$ROOT" python -m pytest -q -p no:cacheprovider opendbc_repo/opendbc/safety/tests/test_honda.py
+#    tests for the tools in tools/ody
+step ody_tests python -m pytest -q -p no:cacheprovider tools/ody/tests
 
 # 5. card + controlsd + plannerd from this build on a recorded Odyssey drive (newest pulled segment with openpilot long)
 SEG=$(python tools/ody/replay_segments.py --pick-newest-long "$RLOGS" 2>/dev/null | tail -1)
@@ -94,7 +96,8 @@ if [ -n "$TARGET" ] && git rev-parse -q --verify "origin/$TARGET" >/dev/null; th
 fi
 
 if [ $FULL = 1 ]; then
-  step opendbc_suite tools/ody/opendbc_test.sh "$(git rev-parse --abbrev-ref HEAD)"
+  # tests the pinned opendbc commit, fetched from the local submodule so unpushed commits work
+  step opendbc_suite tools/ody/opendbc_test.sh "$(git rev-parse HEAD:opendbc_repo)" "$HOME/opendbc" "$ROOT/opendbc_repo"
   step replay_ab tools/ody/replay_ab.sh
 fi
 

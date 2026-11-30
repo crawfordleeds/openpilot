@@ -6,7 +6,7 @@ A change goes onto the comma only after every layer below passes. Then it gets a
 | Layer | Script | What it proves |
 |---|---|---|
 | 0. **Pre-push checklist** | `prepush.sh [--full]` | Runs everything below that fits in a few minutes, plus the checks the layers miss. Required before every push to `ody-next` / `ody-test` |
-| 1. opendbc suite | `opendbc_test.sh [branch]` | Panda safety C tests, MISRA, lint, and every car test, including `test_odyssey_port.py` |
+| 1. opendbc suite | `opendbc_test.sh [ref]` | Panda safety C tests, MISRA, lint, and every car test, including `test_odyssey_port.py` |
 | 2. Full build | `build_pc.sh [branch]` | The whole tree compiles. Prints the Honda tuning it builds (delay, ki) |
 | 3. A/B replay | `replay_ab.sh [base]` | Replays comma's Honda test routes on a sunnypilot base and on this build. Every difference must trace to a deliberate change |
 | 4. Own-route replay | `replay_segments.py <segment>` | card, controlsd and plannerd from this build run cleanly on my own Odyssey drives |
@@ -31,6 +31,7 @@ What it checks, and why:
 - **honda_car / honda_safety:** opendbc's Honda car tests (including `test_odyssey_port.py`) and panda safety tests.
 - **honda_car_parallel:** the same car tests split across workers. The Odyssey `get_params` sets class-level `CarControllerParams` values, so a test can pass serially only because an earlier test built Odyssey params in the same process. A downhill test did exactly that from Atlanta through Buckhead.
 - **replay:** card + controlsd + plannerd from this build on the newest recorded Odyssey segment with openpilot long (`--rlogs DIR`, default `Documents\openpilot\rlogs`). Fails on a crash, invalid messages, wrong fingerprint, missing safety config, empty sendcan or no controlsd/plannerd output.
+- **ody_tests:** tests for these tools (`tests/`), e.g. that `opendbc_test.sh` fails when opendbc's suite fails.
 - **pins (informational):** whether our tinygrad contains the pin comma master expects, and how msgq/rednose/panda compare.
 - **release_audit:** compares with the published branch (`checks/release_audit.py`). Fails if a params key changed type, and lists every reader of that key. Fails on any commit authored as `root` in openpilot or in the opendbc pin range. Warns about params keys added or removed.
 - **release bump (warning):** a push should carry the next codename in `BUILD_NAME` and today's date as the version.
@@ -49,8 +50,10 @@ Logs come off the comma with `pull_comma_logs.ps1` on the laptop, which copies `
 ## 1. opendbc suite
 
 ```bash
-tools/ody/opendbc_test.sh ody-next      # or ody-test
+tools/ody/opendbc_test.sh ody-next      # a branch or a commit
 ```
+
+`prepush.sh --full` tests the commit this checkout pins (`git rev-parse HEAD:opendbc_repo`), fetched from the local `opendbc_repo`, so unpushed opendbc commits are covered. The script exits with `test.sh`'s status, so a failing suite fails the `opendbc_suite` step.
 
 This is opendbc's own `test.sh`, about 10,300 tests. The safety tests need the compiled safety library, so they run on Linux only. Two Odyssey-specific points:
 

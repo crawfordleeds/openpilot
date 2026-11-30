@@ -3,32 +3,25 @@
 #  - brake hold: when CarState.brakeHoldActive turns on, and whether openpilot long was active then
 #  - stops: openpilot-long stops to standstill: decel in the last 1.5 s, peak jerk, how long "stopping" ran
 #  - launches: openpilot-long launches from standstill: delay to move, accel in the first 3 s, and what comma's
-#    green-light launch (better-green-lights) would have asked for from the recorded model plan
+#    what the green-light launch (`launch_boost.py`) would have asked for from the recorded model plan
 import glob
 import sys
 from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 
+from openpilot.selfdrive.controls.lib.launch_boost import GreenLightLaunch
 from openpilot.tools.lib.logreader import LogReader
 
-T_IDXS_MPC = np.array([10.0 * (i / 32) ** 2 for i in range(33)])  # model plan times (ModelConstants.T_IDXS)
-LAUNCH_DISARM_SPEED = 2.0
-LAUNCH_COMMIT_T = 3.5
-LAUNCH_MOVING_SPEED = 1.2
-LAUNCH_MAX_ACCEL = 1.5
+ACTION_T = 0.55  # Odyssey actuator delay 0.5 s + one model step, as launch_eval.py
+NO_MODEL_ASK = -10.0  # below any real accel, so GreenLightLaunch reports its own ask
 
 
 def green_light_accel(model_v, model_a, v_ego, should_stop):
-  """comma better-green-lights: skip the model's slow creep, take its accel from where it is moving."""
-  if should_stop or np.interp(LAUNCH_COMMIT_T, T_IDXS_MPC, model_v) <= LAUNCH_DISARM_SPEED:
-    return None
-  moving = np.argmax(model_v > LAUNCH_MOVING_SPEED) if np.any(model_v > LAUNCH_MOVING_SPEED) else len(model_v) - 1
-  t_cut = min(float(T_IDXS_MPC[moving]), LAUNCH_COMMIT_T)
-  a_shifted = np.interp(T_IDXS_MPC + t_cut, T_IDXS_MPC, model_a)
-  # get_accel_from_plan at action_t ~ actuator delay: approximate with the shifted accel just ahead
-  a_launch = float(np.interp(0.5, T_IDXS_MPC, a_shifted))
-  return min(a_launch, float(np.interp(v_ego, [LAUNCH_MOVING_SPEED, LAUNCH_DISARM_SPEED], [LAUNCH_MAX_ACCEL, 0.0])))
+  """What the green-light launch (launch_boost.GreenLightLaunch, the same code as the planner) asks for from this plan."""
+  launch = GreenLightLaunch()
+  ask = launch.update(True, v_ego, True, NO_MODEL_ASK, should_stop, model_v, model_a, ACTION_T)
+  return ask if launch.active else None
 
 
 def read_route_seg(fn):

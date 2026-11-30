@@ -131,7 +131,7 @@ This shows how many upstream commits aren't in this build yet, and lists any MVL
 
 ```bash
 python tools/ody/drive_report/extract.py ~/rlogs/00000008--83edc4fea4 /tmp/r8.json
-python tools/ody/drive_report/engagements.py /tmp/r8.json   # engagements, why each one ended, events, errors
+python tools/ody/drive_report/engagements.py /tmp/r8.json   # engagements, why each one ended, event episodes and durations, errors
 python tools/ody/drive_report/tracking.py /tmp/r8.json      # accel tracking by request band, gas overrides, lateral error by speed, saturation
 python tools/ody/drive_report/uphill.py /tmp/r8.json [...]  # shortfall against grade (the known ~0.2 m/s² uphill gap)
 
@@ -148,6 +148,7 @@ What to look at after a drive:
 - **Steer saturation** and the share of time above 2560 steer counts.
 - **Disengage causes.** Brake disengages should be driver choice.
 - **Panda TX blocks.** They're benign when they happen only at engage and disengage edges.
+- **Event durations.** They come from `onroadEvents` message times (sent once a second or when the events change). Extracts made before this change show approximate durations, with a note.
 
 ## Updating from upstream
 

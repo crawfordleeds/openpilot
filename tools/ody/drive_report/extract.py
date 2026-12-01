@@ -19,7 +19,7 @@ def read(prefix):
 
 route, out_path = sys.argv[1], sys.argv[2]
 t0=None
-cs=[];cc=[];co=[];ctl=[];sd=[];lp=[];ev=[];tq=[];err=[];ps=[];logs=[];rad=[]
+cs=[];cc=[];co=[];ctl=[];sd=[];lp=[];ev=[];tq=[];err=[];ps=[];logs=[];rad=[];evt=[]
 for m in read(route):
     t=m.logMonoTime*1e-9
     if t0 is None: t0=t
@@ -47,6 +47,7 @@ for m in read(route):
         l=m.radarState.leadOne
         rad.append((t,l.present,l.dRel,l.vRel,l.vLead,l.radar))
     elif w=='onroadEvents':
+        evt.append(t)
         for e in m.onroadEvents:
             ev.append((t,str(e.name),e.enable,e.noEntry,e.warning,e.userDisable,e.softDisable,e.immediateDisable,e.preEnable,e.permanent,e.overrideLateral,e.overrideLongitudinal))
     elif w=='lateralTorqueParameters':
@@ -60,5 +61,5 @@ for m in read(route):
     elif w=='logMessage':
         s=m.logMessage
         if any(k in s for k in ('"levelnum": 40','"levelnum": 50','Traceback','"levelnum": 30')): logs.append((t,s[:500]))
-json.dump(dict(cs=cs,cc=cc,co=co,ctl=ctl,sd=sd,lp=lp,ev=ev,tq=tq,err=err,ps=ps,logs=logs,rad=rad),open(out_path,'w'))
-print('done',len(cs),len(ev),len(err),len(logs))
+json.dump(dict(cs=cs,cc=cc,co=co,ctl=ctl,sd=sd,lp=lp,ev=ev,tq=tq,err=err,ps=ps,logs=logs,rad=rad,evt=evt),open(out_path,'w'))
+print('done',len(cs),len(ev),len(err),len(logs),len(evt))
